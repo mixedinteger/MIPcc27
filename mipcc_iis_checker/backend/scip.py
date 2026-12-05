@@ -29,11 +29,12 @@ from .base import (
 _SCIP_INTEGER_VTYPES = frozenset(("INTEGER", "BINARY"))
 _SCIP_SUPPORTED_VTYPES = _SCIP_INTEGER_VTYPES | frozenset(("CONTINUOUS",))
 
-# SCIP's defaults for its zero thresholds, and the floor for the scaled feastol (SCIP
-# accepts down to 1e-17, and needs room below it for epsilon).
+# SCIP's defaults for its zero thresholds, and the floor for the scaled feastol. Below about
+# 1e-9 the tolerance falls under the rounding error presolve leaves on big-M rows, and SCIP
+# reports a feasible model INFEASIBLE (MIPcc27 issue #4: it did for every feastol up to 2e-10).
 _SCIP_DEFAULT_EPSILON = 1e-9
 _SCIP_DEFAULT_SUMEPSILON = 1e-6
-_SCIP_MIN_FEASTOL = 1e-15
+_SCIP_MIN_FEASTOL = 1e-9
 
 
 class ScipBackend(BaseBackend):
@@ -175,10 +176,11 @@ class ScipBackend(BaseBackend):
         m = Model("subsystem")
         m.hideOutput(not self.verbose)
 
-        # SCIP's one primal tolerance covers rows, bounds and integrality, relative to
-        # the magnitude of the values compared.  Divided by the largest of those, it is
-        # at least as tight as the absolute tolerance asked for.  SCIP's zero
-        # thresholds must come down with it, or presolve rounds at its own epsilon.
+        # SCIP has one tolerance for rows, bounds and integrality, relative to the size of
+        # the values. Dividing by the largest value keeps it at least as tight as asked,
+        # but never below _SCIP_MIN_FEASTOL. When that minimum applies, SCIP is looser than
+        # asked; that is fine, since a FEASIBLE answer is rechecked by solve_subsystem().
+        # SCIP's zero thresholds must shrink with it.
         values = np.concatenate((sub.rhs, sub.lb, sub.ub))
         values = np.abs(values[np.isfinite(values)])
         scale = max(1.0, float(values.max())) if values.size else 1.0

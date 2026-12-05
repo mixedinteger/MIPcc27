@@ -5,6 +5,10 @@ Changes to the checker and to the rules it enforces, by release. Pin a release i
 
 ## Unreleased
 
+- SCIP backend: the scaled feasibility tolerance is no longer allowed below 1e-9 (it was 1e-15).
+  On instances with a large rhs or bound (about 1e8 and up) it fell under the rounding error of
+  big-M rows after presolve, and SCIP reported a feasible subsystem INFEASIBLE, so a wrong
+  submission could pass (issue #4). Gurobi and HiGHS were not affected.
 - Benchmark harness: a cached program run is reused only for the same instance bytes (it used to
   match on the model name alone) and, with `--container`, the same image: the tag is resolved to the
   image ID at the start, the container runs by that ID, and the record stores it. A tag that
