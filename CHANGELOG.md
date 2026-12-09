@@ -3,7 +3,7 @@
 Changes to the checker and to the rules it enforces, by release. Pin a release in your install (see
 [`README.md`](README.md#check-your-solutions)) to keep its behaviour fixed.
 
-## Unreleased
+## 1.0.0b4
 
 - SCIP backend: the scaled feasibility tolerance is no longer allowed below 1e-9 (it was 1e-15).
   On instances with a large rhs or bound (about 1e8 and up) it fell under the rounding error of
