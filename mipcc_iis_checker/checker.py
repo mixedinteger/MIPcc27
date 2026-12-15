@@ -314,6 +314,7 @@ def _verify_certificates(
 ) -> None:
     """Check each kept element's certificate against the subsystem without it."""
     certified = ElementCounts()
+    check = kept_model.feasibility_checker(tolerance)
 
     for element_type, kept, collection in [
         ("row", kept_rows, sol_data.rows),
@@ -325,9 +326,7 @@ def _verify_certificates(
             entry = collection.get(element)
             if entry is None or entry.certificate is None:
                 continue
-            valid, violations = kept_model.is_feasible(
-                entry.certificate, tolerance, ignore=(element_type, element)
-            )
+            valid, violations = check(entry.certificate, ignore=(element_type, element))
             if not valid:
                 res.invalid_certificates.append((_element_label(element_type, element), violations))
             elif element_type == "row":

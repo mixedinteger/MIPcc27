@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from fractions import Fraction
-from functools import cached_property
+from functools import cached_property, partial
 from typing import ClassVar, Optional
 
 import numpy as np
@@ -280,6 +280,30 @@ class ElementCounts:
 
 
 @dataclass
+class _RowChecks:
+    """Model-only work shared by the certificates of one fixed subsystem."""
+
+    model: "NpModel"
+
+    @cached_property
+    def senses(self) -> np.ndarray:
+        return self.model.senses.astype("U1")
+
+    @cached_property
+    def sides(self) -> tuple[np.ndarray, np.ndarray]:
+        return np.isin(self.senses, ("<", "=")), np.isin(self.senses, (">", "="))
+
+    @cached_property
+    def error_terms(self) -> tuple[sp.csr_matrix, np.ndarray, np.ndarray, np.ndarray]:
+        A, rhs = self.model.A, self.model.rhs
+        finite = np.isfinite(rhs)
+        abs_A = abs(A)
+        # Twice the textbook bound, to cover rounding in computing the bound itself.
+        factor = 2 * (np.diff(A.indptr) + 2) * _UNIT_ROUNDOFF
+        return abs_A, finite, np.abs(np.where(finite, rhs, 0.0)), factor
+
+
+@dataclass
 class NpModel:
     """
     Full problem data stored as numpy arrays.
@@ -359,6 +383,24 @@ class NpModel:
         satisfying it too would say the whole model is feasible, which proves nothing
         about the element being needed.
         """
+        return self.feasibility_checker(tolerance)(solution, ignore)
+
+    def feasibility_checker(self, tolerance: float):
+        """Check many solutions against this model at a fixed tolerance.
+
+        The returned callable takes a solution and an optional element to ignore.
+        Reuse it only while the model is unchanged. A batch with no certificates
+        never builds the masks or the absolute coefficient matrix.
+        """
+        return partial(self._is_feasible, tolerance, _RowChecks(self))
+
+    def _is_feasible(
+        self,
+        tolerance: float,
+        checks: _RowChecks,
+        solution: dict[str, float],
+        ignore: Optional[tuple[str, str]] = None,
+    ) -> tuple[bool, list[str]]:
         kind, ignored = ignore or ("", "")
         var_names = self.variable_names
         var_index = self.var_index
@@ -378,15 +420,12 @@ class NpModel:
             violations.append(f"solution names variables not in the instance: {sorted(unknown)}")
 
         # --- Row constraints ---
-        senses = self.senses.astype("U1")
-        is_le = np.isin(senses, ("<", "="))
-        is_ge = np.isin(senses, (">", "="))
-        slack, violated = self._row_slacks(x, is_le, is_ge, tolerance)
+        slack, violated = self._row_slacks(x, checks, tolerance)
         for k in np.flatnonzero(violated):
             if kind == "row" and k == skip:
                 ignored_was_violated = True
                 continue
-            op = {"<": ">", ">": "<", "=": "!="}[senses[k]]
+            op = {"<": ">", ">": "<", "=": "!="}[checks.senses[k]]
             name = self.constraint_names[k]
             lhs = (
                 slack[k] + Fraction(float(self.rhs[k]))
@@ -436,8 +475,8 @@ class NpModel:
         return not violations, violations
 
     def _row_slacks(
-        self, x: np.ndarray, is_le: np.ndarray, is_ge: np.ndarray, tolerance: float
-    ) -> tuple[list, np.ndarray]:
+        self, x: np.ndarray, checks: _RowChecks, tolerance: float
+    ) -> tuple[list | np.ndarray, np.ndarray]:
         """Each row's ``activity - rhs`` at *x*, and whether it breaks *tolerance*.
 
         The floating-point activity carries a rounding error, and with large enough
@@ -450,12 +489,12 @@ class NpModel:
         Rows with an infinite rhs are vacuous: never violated.  Returned slacks are
         floats, or Fractions where the row was recomputed.
         """
-        finite = np.isfinite(self.rhs)
+        is_le, is_ge = checks.sides
         with np.errstate(over="ignore", invalid="ignore"):
             slack = self.A @ x - self.rhs
-            magnitude = abs(self.A) @ np.abs(x) + np.abs(np.where(finite, self.rhs, 0.0))
-            # Twice the textbook bound, to cover rounding in computing the bound itself.
-            error = 2 * (np.diff(self.A.indptr) + 2) * _UNIT_ROUNDOFF * magnitude
+            abs_A, finite, abs_rhs, factor = checks.error_terms
+            magnitude = abs_A @ np.abs(x) + abs_rhs
+            error = factor * magnitude
             violated = finite & ((is_le & (slack > tolerance)) | (is_ge & (slack < -tolerance)))
             undecided = finite & (
                 ~np.isfinite(slack)
@@ -464,8 +503,12 @@ class NpModel:
                 | (is_ge & (np.abs(slack + tolerance) <= error))
             )
 
-        slack = slack.tolist()
         exact_tolerance = Fraction(tolerance)
+        # Only the exact path needs a list that can also hold Fractions.
+        if not undecided.any():
+            return slack, violated
+
+        slack = slack.tolist()
         for k in np.flatnonzero(undecided):
             start, end = self.A.indptr[k], self.A.indptr[k + 1]
             coefficients = self.A.data[start:end].tolist()

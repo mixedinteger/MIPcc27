@@ -79,3 +79,22 @@ def test_a_violation_just_past_the_tolerance_still_counts():
     m = _model([[1, 0, 0]], ["<"], [0.0])
     assert not m.is_feasible({"a": 2 * DEFAULT_TOLERANCE}, DEFAULT_TOLERANCE)[0]
     assert m.is_feasible({"a": DEFAULT_TOLERANCE / 2}, DEFAULT_TOLERANCE)[0]
+
+
+def test_reusing_the_checker_recomputes_the_error_bound_for_each_point():
+    """A small first point needs no exact arithmetic, a later one cancels."""
+    m = _model([[1, 1, 1], [1, 0, 0]], ["<", ">"], [0.0, 1.0])
+    check = m.feasibility_checker(DEFAULT_TOLERANCE)
+    assert check({}, ignore=("row", "r1")) == (True, [])
+    large = {"a": 1.0, "u": 1e300, "v": -1e300}
+    assert check(large) == (False, ["constraint 'r0': lhs 1 > rhs 0 (violation 1)"])
+    assert check(large, ignore=("row", "r0")) == (True, [])
+    assert check({}, ignore=("row", "r1")) == (True, [])
+
+
+def test_separate_checks_do_not_keep_row_data_on_the_model():
+    m = _model([[1, 1, 1]], [">"], [0.0])
+    point = {"a": 1.0}
+    assert m.is_feasible(point, DEFAULT_TOLERANCE) == (True, [])
+    m.senses[0] = "<"
+    assert not m.is_feasible(point, DEFAULT_TOLERANCE)[0]
