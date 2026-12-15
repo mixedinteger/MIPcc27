@@ -5,6 +5,10 @@ highspy's own ``readModel``/``getLp`` extracts the instance into an NpModel;
 each subsystem solve slices those arrays and builds a fresh ``HighsLp`` from them.
 """
 
+import gzip
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import numpy as np
@@ -51,6 +55,13 @@ class HighsBackend(BaseBackend):
         # past "large_matrix_value". Set to infinity.
         h.setOptionValue("large_matrix_value", float("inf"))
         status = h.readModel(str(filepath))
+        if status == highspy.HighsStatus.kError and str(filepath).endswith(".gz"):
+            # Some highspy builds lack zlib. Retry the same MPS as a plain file.
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "model.mps"
+                with gzip.open(filepath, "rb") as src, path.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                status = h.readModel(str(path))
         if status == highspy.HighsStatus.kError:
             raise UnsupportedInstanceError(
                 filepath, {"value(s) exceeding HiGHS's representable magnitude": 1}

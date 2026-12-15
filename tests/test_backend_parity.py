@@ -137,6 +137,33 @@ def test_missing_name_record(tmp_path: Path, solver: str, suffix: str):
     assert path.read_bytes() == data
 
 
+@pytest.mark.skipif(not HAS_HIGHS, reason="needs HiGHS")
+def test_highs_without_zlib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Some highspy wheels can read MPS but have no native gzip support."""
+    import highspy
+
+    plain = _write_mps(tmp_path, "mixed", _mixed)
+    backend = get_backend(solver="highs")
+    backend.load_mps(str(plain))
+    expected = _model_facts(backend.np_model)
+    compressed = plain.with_suffix(".mps.gz")
+    data = gzip.compress(plain.read_bytes())
+    compressed.write_bytes(data)
+
+    read = highspy.Highs.readModel
+
+    def read_plain_only(self, path):
+        if path.endswith(".gz"):
+            return highspy.HighsStatus.kError
+        return read(self, path)
+
+    monkeypatch.setattr(highspy.Highs, "readModel", read_plain_only)
+    backend = get_backend(solver="highs")
+    backend.load_mps(str(compressed))
+    assert _model_facts(backend.np_model) == expected
+    assert compressed.read_bytes() == data
+
+
 def test_the_backend_reports_the_element_sets_it_read(tmp_path: Path, solver: str):
     """Per backend, so a reader that loses a bound or an integer is caught alone."""
     mps = _write_mps(tmp_path, "mixed", _mixed)
