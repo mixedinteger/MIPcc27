@@ -9,6 +9,7 @@ disagreement about what the instance *is*, and would let a submission pass under
 one backend and fail under the other.
 """
 
+import gzip
 import json
 from pathlib import Path
 
@@ -114,6 +115,33 @@ def test_every_backend_reads_the_same_instance(tmp_path: Path):
     first, *rest = _INSTALLED
     for other in rest:
         assert facts[other] == facts[first], f"{other} disagrees with {first} about the instance"
+
+
+@pytest.mark.skipif(not HAS_HIGHS, reason="needs HiGHS")
+def test_highs_without_zlib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Some highspy wheels can read MPS but have no native gzip support."""
+    import highspy
+
+    plain = _write_mps(tmp_path, "mixed", _mixed)
+    backend = get_backend(solver="highs")
+    backend.load_mps(str(plain))
+    expected = _model_facts(backend.np_model)
+    compressed = plain.with_suffix(".mps.gz")
+    data = gzip.compress(plain.read_bytes())
+    compressed.write_bytes(data)
+
+    read = highspy.Highs.readModel
+
+    def read_plain_only(self, path):
+        if path.endswith(".gz"):
+            return highspy.HighsStatus.kError
+        return read(self, path)
+
+    monkeypatch.setattr(highspy.Highs, "readModel", read_plain_only)
+    backend = get_backend(solver="highs")
+    backend.load_mps(str(compressed))
+    assert _model_facts(backend.np_model) == expected
+    assert compressed.read_bytes() == data
 
 
 def test_the_backend_reports_the_element_sets_it_read(tmp_path: Path, solver: str):
