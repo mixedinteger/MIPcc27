@@ -9,6 +9,7 @@ disagreement about what the instance *is*, and would let a submission pass under
 one backend and fail under the other.
 """
 
+import gzip
 import json
 from pathlib import Path
 
@@ -114,6 +115,26 @@ def test_every_backend_reads_the_same_instance(tmp_path: Path):
     first, *rest = _INSTALLED
     for other in rest:
         assert facts[other] == facts[first], f"{other} disagrees with {first} about the instance"
+
+
+@pytest.mark.parametrize("suffix", [".mps", ".mps.gz"])
+def test_missing_name_record(tmp_path: Path, solver: str, suffix: str):
+    """The public instances start with a signature comment followed by ROWS."""
+    named = _write_mps(tmp_path, "mixed", _mixed)
+    backend = get_backend(solver=solver)
+    backend.load_mps(str(named))
+    expected = _model_facts(backend.np_model)
+
+    lines = named.read_bytes().splitlines(keepends=True)
+    body = b"* Signature: example\n" + b"".join(s for s in lines if not s.startswith(b"NAME"))
+    path = tmp_path / ("unnamed" + suffix)
+    data = gzip.compress(body) if suffix == ".mps.gz" else body
+    path.write_bytes(data)
+
+    backend = get_backend(solver=solver)
+    backend.load_mps(str(path))
+    assert _model_facts(backend.np_model) == expected
+    assert path.read_bytes() == data
 
 
 def test_the_backend_reports_the_element_sets_it_read(tmp_path: Path, solver: str):

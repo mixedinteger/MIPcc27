@@ -5,7 +5,11 @@ pyscipopt reads the MPS file into an NpModel; each subsystem solve slices those
 arrays and builds a fresh SCIP model from them.
 """
 
+import gzip
+import shutil
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
 
 import numpy as np
@@ -37,6 +41,24 @@ _SCIP_DEFAULT_SUMEPSILON = 1e-6
 _SCIP_MIN_FEASTOL = 1e-9
 
 
+def _read_mps(model: Model, filepath: str) -> None:
+    """SCIP requires a NAME record even when the first section is ROWS."""
+    opener = gzip.open if str(filepath).endswith(".gz") else open
+    with opener(filepath, "rb") as src:
+        first = next((line for line in src if line.strip() and not line.startswith(b"*")), b"")
+        if first.rstrip() == b"ROWS":
+            # Keep the original file intact, including its signature comment.
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "model.mps"
+                with path.open("wb") as out:
+                    out.write(b"NAME          model\n")
+                    src.seek(0)
+                    shutil.copyfileobj(src, out)
+                model.readProblem(str(path))
+            return
+    model.readProblem(filepath)
+
+
 class ScipBackend(BaseBackend):
     name = "scip"
 
@@ -44,7 +66,7 @@ class ScipBackend(BaseBackend):
         check_mps(filepath)
         m = Model("reader")
         m.hideOutput(not self.verbose)
-        m.readProblem(filepath)
+        _read_mps(m, filepath)
 
         variables = m.getVars()
         constraints = m.getConss()
