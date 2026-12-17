@@ -79,3 +79,21 @@ def test_a_violation_just_past_the_tolerance_still_counts():
     m = _model([[1, 0, 0]], ["<"], [0.0])
     assert not m.is_feasible({"a": 2 * DEFAULT_TOLERANCE}, DEFAULT_TOLERANCE)[0]
     assert m.is_feasible({"a": DEFAULT_TOLERANCE / 2}, DEFAULT_TOLERANCE)[0]
+
+
+def test_a_batch_gives_the_same_answers_as_one_point_at_a_time():
+    m = _model([[1, 1, 1], [1, 0, 0]], ["<", ">"], [0.0, 1.0])
+    m.lb[0], m.is_integer[0] = 0.0, True
+    items = [
+        ({}, ("row", "r1")),  # valid
+        ({"a": 1.0, "u": 1e300, "v": -1e300}, None),  # needs exact arithmetic
+        ({"a": 1.0, "u": 1e300, "v": -1e300}, ("row", "r0")),  # exact path, then valid
+        ({"a": 0.5}, ("row", "r1")),  # also breaks integrality
+        ({"zzz": 1.0}, ("row", "r1")),  # unknown variable
+        ({"a": -1.0}, ("lower_bound", "a")),  # violates its bound and r1
+        ({"a": 2.0}, ("row", "missing")),  # unknown element
+        ({"a": 2.0}, None),  # feasible, nothing ignored
+    ]
+    assert m.check_certificates(items, DEFAULT_TOLERANCE) == [
+        m.is_feasible(s, DEFAULT_TOLERANCE, ign) for s, ign in items
+    ]
