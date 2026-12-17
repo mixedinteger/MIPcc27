@@ -56,6 +56,7 @@ packages = ["mipcc_iis_checker"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: reads every public_set model with every backend (minutes)"]
 
 [tool.ruff]
 line-length = 100
