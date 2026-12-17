@@ -144,6 +144,21 @@ def test_highs_without_zlib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert compressed.read_bytes() == data
 
 
+@pytest.mark.skipif(not HAS_HIGHS, reason="needs HiGHS")
+def test_highs_gzip_failure_that_is_not_zlib_still_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The plain-file retry must not mask a read that fails for another reason."""
+    import highspy
+
+    plain = _write_mps(tmp_path, "mixed", _mixed)
+    compressed = plain.with_suffix(".mps.gz")
+    compressed.write_bytes(gzip.compress(plain.read_bytes()))
+    monkeypatch.setattr(highspy.Highs, "readModel", lambda self, path: highspy.HighsStatus.kError)
+    with pytest.raises(UnsupportedInstanceError):
+        get_backend(solver="highs").load_mps(str(compressed))
+
+
 def test_the_backend_reports_the_element_sets_it_read(tmp_path: Path, solver: str):
     """Per backend, so a reader that loses a bound or an integer is caught alone."""
     mps = _write_mps(tmp_path, "mixed", _mixed)

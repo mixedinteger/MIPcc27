@@ -56,7 +56,8 @@ class HighsBackend(BaseBackend):
         h.setOptionValue("large_matrix_value", float("inf"))
         status = h.readModel(str(filepath))
         if status == highspy.HighsStatus.kError and str(filepath).endswith(".gz"):
-            # Some highspy builds lack zlib. Retry the same MPS as a plain file.
+            # Some highspy builds lack zlib. Retry the same MPS as a plain file; if that
+            # fails too, the original error stands.
             with TemporaryDirectory() as tmp:
                 path = Path(tmp) / "model.mps"
                 with gzip.open(filepath, "rb") as src, path.open("wb") as out:
