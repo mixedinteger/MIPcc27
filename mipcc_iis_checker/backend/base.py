@@ -279,6 +279,11 @@ class ElementCounts:
         return self.rows + self.bounds + self.integers
 
 
+# Points x max(rows, variables) screened per chunk; bounds the dense temporaries.
+_BATCH_ENTRIES = 4_000_000
+_KINDS = ("row", "lower_bound", "upper_bound", "integer")
+
+
 @dataclass
 class NpModel:
     """
@@ -338,6 +343,91 @@ class NpModel:
     @property
     def element_counts(self) -> ElementCounts:
         return ElementCounts.of(self.rows, self.lower_bounds, self.upper_bounds, self.integers)
+
+    def check_certificates(
+        self,
+        items: list[tuple[dict[str, float], Optional[tuple[str, str]]]],
+        tolerance: float,
+    ) -> list[tuple[bool, list[str]]]:
+        """:meth:`is_feasible` for many ``(solution, ignore)`` pairs at once.
+
+        Gives the same results as calling :meth:`is_feasible` on each pair.  Points are
+        screened a chunk at a time with one sparse-dense product, and accepted there only
+        when their sole violation is the ignored element and no row is close enough to the
+        tolerance for rounding to matter.  Every other point is passed to
+        :meth:`is_feasible`, which also supplies the violation messages.
+        """
+        senses = self.senses.astype("U1")
+        is_le, is_ge = np.isin(senses, ("<", "=")), np.isin(senses, (">", "="))
+        abs_A = abs(self.A)
+        # Same error bound as _row_slacks.
+        factor = 2 * (np.diff(self.A.indptr) + 2) * _UNIT_ROUNDOFF
+        finite = np.isfinite(self.rhs)
+        abs_rhs = np.abs(np.where(finite, self.rhs, 0.0))
+
+        results: list = [None] * len(items)
+        step = max(1, _BATCH_ENTRIES // max(len(self.variable_names), self.A.shape[0], 1))
+        for lo in range(0, len(items), step):
+            chunk = items[lo : lo + step]
+            X, sure, kind, idx = self._stack(chunk)
+            with np.errstate(over="ignore", invalid="ignore"):
+                slack = self.A @ X - self.rhs[:, None]
+                error = factor[:, None] * (abs_A @ np.abs(X) + abs_rhs[:, None])
+                fin, le, ge = finite[:, None], is_le[:, None], is_ge[:, None]
+                row_bad = fin & ((le & (slack > tolerance)) | (ge & (slack < -tolerance)))
+                undecided = fin & (
+                    ~np.isfinite(slack)
+                    | (le & (np.abs(slack - tolerance) <= error))
+                    | (ge & (np.abs(slack + tolerance) <= error))
+                )
+                lb_bad = np.isfinite(self.lb)[:, None] & (X < self.lb[:, None] - tolerance)
+                ub_bad = np.isfinite(self.ub)[:, None] & (X > self.ub[:, None] + tolerance)
+                ints = np.flatnonzero(self.is_integer)
+                int_bad = np.zeros_like(lb_bad)
+                int_bad[ints] = np.abs(X[ints] - np.round(X[ints])) > tolerance
+
+            sure &= ~undecided.any(axis=0)
+            total = row_bad.sum(0) + lb_bad.sum(0) + ub_bad.sum(0) + int_bad.sum(0)
+            cols = np.arange(len(chunk))
+            hit = np.zeros(len(chunk), dtype=bool)
+            for code, bad in enumerate((row_bad, lb_bad, ub_bad, int_bad)):
+                sel = kind == code
+                hit[sel] = bad[idx[sel], cols[sel]]
+            ok = sure & np.where(kind >= 0, hit & (total == 1), total == 0)
+            for j, point_ok in enumerate(ok):
+                results[lo + j] = (
+                    (True, [])
+                    if point_ok
+                    else self.is_feasible(chunk[j][0], tolerance, chunk[j][1])
+                )
+        return results
+
+    def _stack(self, chunk):
+        """Solutions as columns of a matrix, plus each point's ignored element.
+
+        Returns ``(X, sure, kind, idx)``: *sure* is False for a point naming an unknown
+        variable or element (left to :meth:`is_feasible`); *kind* is the position of the
+        ignored element's type in ``_KINDS`` (-1 for none) and *idx* its index.
+        """
+        X = np.zeros((len(chunk), len(self.variable_names)), dtype=np.float64)
+        sure = np.ones(len(chunk), dtype=bool)
+        kind = np.full(len(chunk), -1)
+        idx = np.zeros(len(chunk), dtype=np.int64)
+        for j, (solution, ignore) in enumerate(chunk):
+            for name, value in solution.items():
+                k = self.var_index.get(name)
+                if k is None:
+                    sure[j] = False
+                else:
+                    X[j, k] = value
+            if ignore:
+                kind[j] = _KINDS.index(ignore[0])
+                k = (self.row_index if ignore[0] == "row" else self.var_index).get(ignore[1])
+                if k is None:
+                    sure[j] = False
+                else:
+                    idx[j] = k
+        return X.T, sure, kind, idx
 
     def is_feasible(
         self,

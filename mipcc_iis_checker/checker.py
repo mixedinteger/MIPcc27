@@ -315,6 +315,7 @@ def _verify_certificates(
     """Check each kept element's certificate against the subsystem without it."""
     certified = ElementCounts()
 
+    pending = []  # (element_type, element, certificate)
     for element_type, kept, collection in [
         ("row", kept_rows, sol_data.rows),
         ("lower_bound", kept_lower_bounds, sol_data.lower_bounds),
@@ -323,19 +324,21 @@ def _verify_certificates(
     ]:
         for element in kept:
             entry = collection.get(element)
-            if entry is None or entry.certificate is None:
-                continue
-            valid, violations = kept_model.is_feasible(
-                entry.certificate, tolerance, ignore=(element_type, element)
-            )
-            if not valid:
-                res.invalid_certificates.append((_element_label(element_type, element), violations))
-            elif element_type == "row":
-                certified.rows += 1
-            elif element_type == "integer":
-                certified.integers += 1
-            else:
-                certified.bounds += 1
+            if entry is not None and entry.certificate is not None:
+                pending.append((element_type, element, entry.certificate))
+
+    outcomes = kept_model.check_certificates(
+        [(cert, (element_type, element)) for element_type, element, cert in pending], tolerance
+    )
+    for (element_type, element, _), (valid, violations) in zip(pending, outcomes):
+        if not valid:
+            res.invalid_certificates.append((_element_label(element_type, element), violations))
+        elif element_type == "row":
+            certified.rows += 1
+        elif element_type == "integer":
+            certified.integers += 1
+        else:
+            certified.bounds += 1
 
     res.certified = certified
 
